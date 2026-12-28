@@ -257,7 +257,7 @@ export default function EvergreenPage() {
 
           <div>
             <label className="block text-sm font-medium text-gray-700 mb-2">
-              Platforms <span className="text-gray-400 text-xs">(leave empty for all active)</span>
+              Platforms <span className="text-gray-400 text-xs">(leave empty for defaults, select Instagram explicitly with a JPEG)</span>
             </label>
             <div className="flex flex-wrap gap-2">
               {ALL_PLATFORMS.map(p => (

@@ -75,9 +75,12 @@ async function publishPost(post, mysql) {
   );
   const activePlatformNames = activeAccounts.map(a => a.platform);
 
+  // Auto-post only complete Instagram variants. Explicit platform lists
+  // still support a hand-composed caption and public JPEG.
+  const hasInstagramVariant = Boolean(post.instagram_text && post.instagram_image_url);
   const targetPlatforms = postPlatforms
     ? postPlatforms.filter(p => activePlatformNames.includes(p))
-    : activePlatformNames.filter(p => !OPT_IN_ONLY_PLATFORMS.includes(p));
+    : activePlatformNames.filter(p => p === 'instagram' ? hasInstagramVariant : !OPT_IN_ONLY_PLATFORMS.includes(p));
 
   if (targetPlatforms.length === 0) {
     await mysql.query(
@@ -102,7 +105,7 @@ async function publishPost(post, mysql) {
   // 3. Download image to /tmp if needed
   let imagePath = null;
   const imageUrl = post.image_url;
-  if (imageUrl && pendingPlatforms.length > 0) {
+  if (imageUrl && pendingPlatforms.some(p => p.startsWith('twitter'))) {
     try {
       imagePath = await downloadImage(imageUrl);
     } catch (err) {
@@ -122,11 +125,13 @@ async function publishPost(post, mysql) {
       if (!mod) throw new Error(`No module for platform: ${platform}`);
 
       console.log(`Posting to ${platform}...`);
+      const useInstagram = platform === 'instagram' && hasInstagramVariant;
+      const useTwitter = platform.startsWith('twitter') && post.twitter_text;
       const result = await mod.post({
-        text: platform.startsWith('twitter') && post.twitter_text ? post.twitter_text : post.text_content,
+        text: useInstagram ? post.instagram_text : useTwitter ? post.twitter_text : post.text_content,
         linkUrl: platformLinkUrl,
-        imagePath,
-        imageUrl,
+        imagePath: useInstagram ? null : imagePath,
+        imageUrl: useInstagram ? post.instagram_image_url : imageUrl,
       });
 
       const resultStatus = result.manual ? 'pending_manual' : 'success';

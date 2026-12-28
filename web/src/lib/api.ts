@@ -22,6 +22,8 @@ async function apiFetch(path: string, token: string, options: RequestInit = {}) 
 export interface SocialPost {
   id: number;
   text_content: string;
+  instagram_text?: string | null;
+  instagram_image_url?: string | null;
   image_url: string | null;
   link_url: string | null;
   source_type: 'manual' | 'news' | 'article' | 'api' | 'evergreen';

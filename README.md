@@ -57,6 +57,7 @@ Additional options:
 - `idempotency_key` — safe retries: a repeated key returns the original post (`deduped: true`) instead of double-posting. Enforced by a unique index, so concurrent retries are safe too.
 - `blackout_exempt: true` — let this post publish during the blackout window (card-wire posts get this automatically).
 - `image_base64` + `image_mime_type` — upload an image to S3 and store the CDN URL on the queued post.
+- For an Instagram version, send both `instagram_text` (1–2,200 characters) and `instagram_image_base64` (raw base64 JPEG). The queue stores a separate CDN URL and caption on the same row. Include `instagram` if you supply an explicit `platforms` list. Keep the combined request below the Lambda event limit. For larger attachments, pass the regular image via `image_url` instead of base64.
 
 ## Architecture
 
@@ -172,7 +173,7 @@ Important `social_posts` fields:
 - `scheduled_at`: post is not eligible until this time; honored within a minute
 - `queue_group`: optional content family or lane, like `evergreen` or `breaking-news`
 - `min_gap_minutes`: spacing rule — applies within the queue group when one is set, otherwise against the most recent post overall
-- `platforms`: JSON array of target platforms; `NULL` means "all active connected platforms" (opt-in-only platforms like `twitter_cardwire` are excluded from the default fan-out)
+- `platforms`: JSON array of target platforms; `NULL` means "all active connected platforms" (excluding `twitter_cardwire` and `reddit`, and including `instagram` only with a dedicated caption and image)
 - `attempt_count` / `next_attempt_at` / `last_error`: retry state (backoff: 5, 15, 45 minutes; 4 attempts total)
 - `blackout_exempt`: urgent-lane flag — skips the blackout window and spacing gaps (card-wire and publish_now posts)
 - `idempotency_key`: unique; lets automation retry enqueues safely
@@ -235,7 +236,7 @@ Publishing behavior varies by platform:
 
 - Twitter/X: posts the main text, uploads media if present, and places the link in a reply tweet
 - Facebook: creates a page post, uses a photo post when an image exists, and places the link in a comment
-- Instagram: requires an image and uses the Graph API container/publish flow; links are added as comments
+- Instagram automatically receives only posts with an Instagram version. The dashboard shows that version under **Instagram preview**. Explicitly targeting Instagram also supports hand-composed posts with the regular caption and a public JPEG. After a successful publish the adapter tries to add the tracked link as a comment and look up the permalink. Failure of either step does not trigger a repost.
 - LinkedIn: generates a prefilled manual share URL instead of API posting (recorded as `pending_manual`)
 - Reddit: manual, like LinkedIn — generates a prefilled `reddit.com/r/<subreddit>/submit` URL (recorded as `pending_manual`; the UI shows a "Post now" link). The first line of the post text becomes the title, the rest the selftext body, with `link_url` appended; a title-only post with a link becomes a link post. Opt-in only: posts must explicitly list `reddit` in `platforms`, so the default fan-out never creates manual Reddit chores. Subreddit comes from `REDDIT_SUBREDDIT` (default `creditodds`).
 
@@ -270,8 +271,20 @@ Apply the SQL files in [`migrations/`](./migrations) in order:
 5. [`005_add_cardwire_account.sql`](./migrations/005_add_cardwire_account.sql)
 6. [`006_add_retry_partial_blackout.sql`](./migrations/006_add_retry_partial_blackout.sql)
 7. [`007_add_evergreen.sql`](./migrations/007_add_evergreen.sql)
+8. [`008_reactivate_reddit_manual.sql`](./migrations/008_reactivate_reddit_manual.sql)
+9. [`009_add_instagram_variant.sql`](./migrations/009_add_instagram_variant.sql)
 
 If you are applying these to a fresh environment, check for overlap first. `001_create_social_tables.sql` already includes fields and tables that later migrations also introduce.
+
+### Enabling Instagram for CreditOdds
+
+1. Apply migration 009 before deploying the API. It leaves existing posts and the account state unchanged.
+2. Use the [Instagram API with Facebook Login](https://developers.facebook.com/documentation/instagram-platform/content-publishing) and link a professional Instagram account to the Facebook Page. Supply the numeric Instagram account ID as `INSTAGRAMACCOUNTID` and its linked Page token as `FACEBOOKPAGEACCESSTOKEN` when deploying SAM. Verify the token has `instagram_basic`, `instagram_content_publish` and `pages_read_engagement`, plus `instagram_manage_comments` for link comments. Retain existing Facebook permissions. Check Meta's requirements for any additional permissions for your Page role.
+3. Deploy the API and dashboard. Confirm the CDN serves the JPEG publicly. Test the CreditOdds producer with `INSTAGRAM_ENABLED=true` and `--dry-run` to review the image and caption without queueing.
+4. After verifying the credentials, mark the account connected via admin `PUT /social/accounts` with `{"platform":"instagram","is_connected":true}` and turn on Instagram in **Accounts**. Both flags must be on at publish time.
+5. Set the CreditOdds Actions variable `INSTAGRAM_ENABLED=true` last. To pause immediately, turn off the account in **Accounts**. Unset the variable to stop generating future versions.
+
+Run `node --test api/test/instagram.test.js` for local tests with simulated Graph, S3 and database calls.
 
 ### Backend environment variables
 
@@ -283,13 +296,12 @@ Declared in [`api/template.yml`](./api/template.yml):
 - `TWITTERAPIKEY`, `TWITTERAPISECRET`, `TWITTERACCESSTOKEN`, `TWITTERACCESSTOKENSECRET`
 - `TWITTERCARDWIREAPIKEY`, `TWITTERCARDWIREAPISECRET` (optional — blank reuses the shared app)
 - `TWITTERCARDWIREACCESSTOKEN`, `TWITTERCARDWIREACCESSTOKENSECRET` (@card_wire user tokens)
-- `FACEBOOKPAGEID`, `FACEBOOKPAGEACCESSTOKEN`
+- `FACEBOOKPAGEID`, `FACEBOOKPAGEACCESSTOKEN`, `INSTAGRAMACCOUNTID`
 - `SLACKWEBHOOKURL` (optional — Slack incoming webhook for failure notifications; blank logs to CloudWatch only)
 - `ALARMEMAIL` (optional — email subscription for the scheduler error alarm)
 
 Also referenced in code:
 
-- `INSTAGRAM_ACCOUNT_ID` (used by the Instagram adapter but not currently declared as a SAM parameter)
 - `TWITTER_HANDLE` (optional, defaults to `creditodds`)
 - `TWITTER_CARDWIRE_HANDLE` (optional, defaults to `card_wire`)
 - `FIREBASE_PROJECT_ID`, `S3_BUCKET`, `CDN_DOMAIN`
@@ -346,5 +358,4 @@ Deploys after the retry/evergreen upgrade must supply values (or accept blanks) 
 
 - No checked-in automated tests for queue selection, retry, or estimate logic.
 - Platform credentials live in CloudFormation parameters/env vars; SSM Parameter Store or Secrets Manager would be cleaner.
-- `INSTAGRAM_ACCOUNT_ID` is used by the Instagram adapter but not declared in the SAM template.
 - Manual LinkedIn completions aren't tracked (who posted, when).

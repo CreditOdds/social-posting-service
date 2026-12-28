@@ -88,6 +88,15 @@ async function findByIdempotencyKey(key) {
   return existing || null;
 }
 
+async function uploadImage(buffer, mimeType) {
+  const bucket = process.env.S3_BUCKET;
+  const ext = mimeType === 'image/jpeg' ? 'jpg' : mimeType.split('/')[1];
+  const key = `social-images/${crypto.randomUUID()}.${ext}`;
+  await s3.putObject({ Bucket: bucket, Key: key, Body: buffer, ContentType: mimeType }).promise();
+  const domain = process.env.CDN_DOMAIN || `${bucket}.s3.amazonaws.com`;
+  return `https://${domain}/${key}`;
+}
+
 exports.handler = async (event) => {
   if (event.httpMethod === 'OPTIONS') return options();
 
@@ -106,6 +115,8 @@ exports.handler = async (event) => {
     const {
       text_content,
       twitter_text,
+      instagram_text,
+      instagram_image_base64,
       image_url,
       image_base64,
       image_mime_type,
@@ -152,35 +163,30 @@ exports.handler = async (event) => {
       }
     }
 
-    // Resolve image URL: upload base64 to S3 if provided, otherwise use image_url
-    let resolvedImageUrl = image_url || null;
-    if (image_base64) {
-      const mimeType = image_mime_type || 'image/png';
-      const allowedTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
-      if (!allowedTypes.includes(mimeType)) {
-        return error(400, `Invalid image_mime_type. Allowed: ${allowedTypes.join(', ')}`);
+    // A variant opts the post into Instagram without changing the audience
+    // or media of the other networks. Reject partial variants before upload.
+    let instagramImage = null;
+    if (instagram_text != null || instagram_image_base64 != null) {
+      if (typeof instagram_text !== 'string' || !instagram_text.trim() || instagram_text.trim().length > 2200) {
+        return error(400, 'instagram_text must contain 1 to 2200 characters');
       }
-
-      const bucket = process.env.S3_BUCKET;
-      if (!bucket) {
-        return error(500, 'S3_BUCKET not configured');
+      if (typeof instagram_image_base64 !== 'string') {
+        return error(400, 'instagram_image_base64 is required with instagram_text');
       }
+      instagramImage = Buffer.from(instagram_image_base64, 'base64');
+      if (instagramImage.length < 5 || instagramImage.readUIntBE(0, 3) !== 0xffd8ff ||
+          instagramImage.readUInt16BE(instagramImage.length - 2) !== 0xffd9) {
+        return error(400, 'instagram_image_base64 must be a JPEG');
+      }
+    }
 
-      const ext = mimeType.split('/')[1] === 'jpeg' ? 'jpg' : mimeType.split('/')[1];
-      const key = `social-images/${Date.now()}-${Math.random().toString(36).substring(2, 8)}.${ext}`;
-      const buffer = Buffer.from(image_base64, 'base64');
-
-      await s3.putObject({
-        Bucket: bucket,
-        Key: key,
-        Body: buffer,
-        ContentType: mimeType,
-      }).promise();
-
-      const cdnDomain = process.env.CDN_DOMAIN;
-      resolvedImageUrl = cdnDomain
-        ? `https://${cdnDomain}/${key}`
-        : `https://${bucket}.s3.amazonaws.com/${key}`;
+    const mimeType = image_mime_type || 'image/png';
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+    if (image_base64 && !allowedTypes.includes(mimeType)) {
+      return error(400, `Invalid image_mime_type. Allowed: ${allowedTypes.join(', ')}`);
+    }
+    if ((image_base64 || instagramImage) && !process.env.S3_BUCKET) {
+      return error(500, 'S3_BUCKET not configured');
     }
 
     const validSourceTypes = ['news', 'article', 'api'];
@@ -198,6 +204,10 @@ exports.handler = async (event) => {
     const parsedQueueGroup = normalizeQueueGroup(queue_group);
 
     const cardwire = isCardwirePost(platforms);
+
+    const resolvedImageUrl = image_base64
+      ? await uploadImage(Buffer.from(image_base64, 'base64'), mimeType)
+      : image_url || null;
 
     const insertData = {
       text_content: text_content.trim(),
@@ -217,6 +227,11 @@ exports.handler = async (event) => {
       idempotency_key: idempotencyKey,
       created_by: 'system',
     };
+
+    if (instagramImage) {
+      insertData.instagram_text = instagram_text.trim();
+      insertData.instagram_image_url = await uploadImage(instagramImage, 'image/jpeg');
+    }
 
     if (parsedPriority.provided) {
       insertData.priority = parsedPriority.value ?? 0;

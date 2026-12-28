@@ -1,97 +1,60 @@
-/**
- * Post to Instagram using the Graph API (container → publish flow).
- * Requires a public image URL — Instagram does not support text-only posts.
- *
- * If a link is provided, it is posted as a comment on the published post
- * (Instagram doesn't support clickable links in captions anyway).
- *
- * Env vars: INSTAGRAM_ACCOUNT_ID, FACEBOOK_PAGE_ACCESS_TOKEN (same token)
- *
- * @param {object} params
- * @param {string} params.text - Caption text
- * @param {string} [params.linkUrl] - URL to post as a comment
- * @param {string} params.imageUrl - Public URL for image (required)
- * @returns {Promise<{postId: string, postUrl: string}>}
- */
+// Instagram API with Facebook Login. Use the linked Page's access token,
+// keeping it out of URLs and out of logged API errors.
+const GRAPH = 'https://graph.facebook.com/v25.0';
+
+async function graph(path, body, timeout = 12000) {
+  const response = await fetch(`${GRAPH}/${path}`, {
+    method: body ? 'POST' : 'GET',
+    headers: {
+      Authorization: `Bearer ${process.env.FACEBOOK_PAGE_ACCESS_TOKEN}`,
+      'Content-Type': 'application/json',
+    },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(timeout),
+  });
+  const data = await response.json();
+  if (!response.ok || data.error) {
+    throw new Error(`Instagram Graph API error (${response.status}): ${data.error?.message || response.statusText}`);
+  }
+  return data;
+}
+
 async function post({ text, linkUrl, imageUrl }) {
   const accountId = process.env.INSTAGRAM_ACCOUNT_ID;
-  const accessToken = process.env.FACEBOOK_PAGE_ACCESS_TOKEN;
-
-  if (!accountId || !accessToken) {
+  if (!accountId || !process.env.FACEBOOK_PAGE_ACCESS_TOKEN) {
     throw new Error('INSTAGRAM_ACCOUNT_ID and FACEBOOK_PAGE_ACCESS_TOKEN are required');
   }
+  if (!imageUrl) throw new Error('Instagram requires a public JPEG URL');
+  if (!text?.trim() || text.length > 2200) throw new Error('Instagram requires a caption of 1 to 2200 characters');
 
-  if (!imageUrl) {
-    throw new Error('Instagram requires an image URL');
-  }
+  const container = await graph(`${accountId}/media`, { image_url: imageUrl, caption: text });
+  if (!container.id) throw new Error('Instagram did not return a container ID');
 
-  // Step 1: Create media container (no link in caption)
-  const containerResponse = await fetch(
-    `https://graph.facebook.com/v19.0/${accountId}/media`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        image_url: imageUrl,
-        caption: text,
-        access_token: accessToken,
-      }),
+  // Single photos can publish immediately. If Meta accepted the publish but
+  // the response was lost, check before letting the scheduler create a duplicate.
+  let postId;
+  try {
+    const published = await graph(`${accountId}/media_publish`, { creation_id: container.id });
+    if (!published.id) throw new Error('Instagram did not return a media ID');
+    postId = published.id;
+  } catch (err) {
+    const status = await graph(`${container.id}?fields=status_code`).catch(() => null);
+    if (status?.status_code === 'PUBLISHED') {
+      console.warn('Instagram confirmed publication without a media ID. Skipping comment and permalink.');
+      return { postId: null, postUrl: null };
     }
-  );
-
-  if (!containerResponse.ok) {
-    const errorData = await containerResponse.json();
-    throw new Error(`Instagram container error: ${errorData.error?.message || containerResponse.statusText}`);
+    throw err;
   }
 
-  const containerData = await containerResponse.json();
-  const containerId = containerData.id;
-
-  // Step 2: Publish the container
-  const publishResponse = await fetch(
-    `https://graph.facebook.com/v19.0/${accountId}/media_publish`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        creation_id: containerId,
-        access_token: accessToken,
-      }),
-    }
-  );
-
-  if (!publishResponse.ok) {
-    const errorData = await publishResponse.json();
-    throw new Error(`Instagram publish error: ${errorData.error?.message || publishResponse.statusText}`);
+  // Never retry a successful publish because a comment or lookup failed.
+  // The numeric media ID is not the shortcode in /p/<shortcode>/.
+  if (linkUrl) {
+    await graph(`${postId}/comments`, { message: linkUrl }, 5000)
+      .catch(err => console.warn('Instagram link comment failed:', err.message));
   }
-
-  const publishData = await publishResponse.json();
-  const postId = publishData.id;
-
-  // Step 3: Post link as a comment
-  if (linkUrl && postId) {
-    const commentResponse = await fetch(
-      `https://graph.facebook.com/v19.0/${postId}/comments`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: linkUrl,
-          access_token: accessToken,
-        }),
-      }
-    );
-
-    if (!commentResponse.ok) {
-      const commentError = await commentResponse.json().catch(() => ({}));
-      console.error('Instagram comment error:', commentError.error?.message || commentResponse.statusText);
-    }
-  }
-
-  return {
-    postId,
-    postUrl: `https://instagram.com/p/${postId}`,
-  };
+  const media = await graph(`${postId}?fields=permalink`, null, 5000)
+    .catch(err => console.warn('Instagram permalink lookup failed:', err.message));
+  return { postId, postUrl: media?.permalink || null };
 }
 
 module.exports = { post };

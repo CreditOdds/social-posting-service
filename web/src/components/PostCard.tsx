@@ -101,6 +101,18 @@ export default function PostCard({ post, onEdit, onDelete, onQueue, onRetry, onP
         </div>
       </div>
 
+      {post.instagram_text && post.instagram_image_url && (
+        <details className="mt-3 border-t pt-3 text-sm">
+          <summary className="cursor-pointer font-medium text-pink-700">Instagram preview</summary>
+          <div className="mt-3 flex flex-wrap items-start gap-4">
+            <a href={post.instagram_image_url} target="_blank" rel="noopener noreferrer">
+              <img src={post.instagram_image_url} alt="Open full-size Instagram graphic" className="w-48 rounded-lg" />
+            </a>
+            <p className="min-w-48 flex-1 whitespace-pre-wrap break-words">{post.instagram_text}</p>
+          </div>
+        </details>
+      )}
+
       {/* Platform targets */}
       {post.platforms && post.platforms.length > 0 && (
         <div className="flex gap-1 mt-3">
