@@ -17,6 +17,7 @@ const crypto = require('crypto');
 const mysql = require('../lib/db');
 const { success, error, options } = require('../lib/response');
 const { publishPost } = require('../lib/post-publisher');
+const { buildCaption } = require('../lib/platforms/instagram');
 const { parseOptionalInt, normalizeQueueGroup, toDate } = require('../lib/validate');
 
 const s3 = new AWS.S3();
@@ -166,9 +167,11 @@ exports.handler = async (event) => {
     // A variant opts the post into Instagram without changing the audience
     // or media of the other networks. Reject partial variants before upload.
     let instagramImage = null;
+    let instagramCaption;
     if (instagram_text != null || instagram_image_base64 != null) {
-      if (typeof instagram_text !== 'string' || !instagram_text.trim() || instagram_text.trim().length > 2200) {
-        return error(400, 'instagram_text must contain 1 to 2200 characters');
+      instagramCaption = typeof instagram_text === 'string' && buildCaption(instagram_text, link_url);
+      if (!instagramCaption || instagramCaption.length > 2200) {
+        return error(400, 'instagram_text must contain 1 to 2200 characters including the link in bio line');
       }
       if (typeof instagram_image_base64 !== 'string') {
         return error(400, 'instagram_image_base64 is required with instagram_text');
@@ -229,7 +232,7 @@ exports.handler = async (event) => {
     };
 
     if (instagramImage) {
-      insertData.instagram_text = instagram_text.trim();
+      insertData.instagram_text = instagramCaption;
       insertData.instagram_image_url = await uploadImage(instagramImage, 'image/jpeg');
     }
 

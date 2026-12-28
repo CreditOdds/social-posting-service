@@ -54,12 +54,13 @@ test('queue uploads separate assets and persists one row with both captions', as
   const fields = { instagram_text: variant.instagram_text, instagram_image_base64: jpeg };
   for (const invalid of [
     { instagram_text: 'Missing image' }, { instagram_image_base64: jpeg },
+    { ...fields, instagram_text: 'a'.repeat(2199) },
     { ...fields, instagram_image_base64: 'YWJj' }, { ...fields, instagram_text: 'a'.repeat(2201) },
   ]) assert.equal((await enqueue(invalid)).statusCode, 400);
   assert.equal(uploads.length, 0);
   assert.equal((await enqueue(fields)).statusCode, 200);
   assert.equal(inserts.length, 1);
-  assert.equal(inserts[0].instagram_text, variant.instagram_text);
+  assert.equal(inserts[0].instagram_text, variant.instagram_text + '\n\nLink in bio.');
   assert.equal(inserts[0].text_content, base.text_content);
   assert.match(inserts[0].instagram_image_url, /^https:\/\/cdn.example\/social-images\/.+\.jpg$/);
   assert.match(inserts[0].image_url, /\.png$/);
@@ -94,8 +95,8 @@ test('only eligible Instagram receives the variant, preserving ordinary and X te
   assert.equal(calls.instagram[1].text, 'Short');
 });
 
-test('Graph uses variant and actual permalink even when link comment fails', async () => {
-  const replies = [{ id: 'container' }, { id: 'media' }, Error('comment failed'), { permalink: 'https://www.instagram.com/p/abc/' }];
+test('linked Instagram posts use the caption and permalink without creating a comment', async () => {
+  const replies = [{ id: 'container' }, { id: 'media' }, { permalink: 'https://www.instagram.com/p/abc/' }];
   const calls = [];
   fetch.mock.mockImplementation(async (url, options) => {
     calls.push([url, options]);
@@ -106,11 +107,19 @@ test('Graph uses variant and actual permalink even when link comment fails', asy
   const result = await instagram.post(post);
   assert.deepEqual(result, { postId: 'media', postUrl: 'https://www.instagram.com/p/abc/' });
   assert.deepEqual(calls.map(([url]) => url.split('/v25.0/')[1]), [
-    '123/media', '123/media_publish', 'media/comments', 'media?fields=permalink',
+    '123/media', '123/media_publish', 'media?fields=permalink',
   ]);
   assert.equal(calls[0][1].headers.Authorization, 'Bearer page-token');
-  assert.deepEqual(JSON.parse(calls[0][1].body), { image_url: post.imageUrl, caption: post.text });
+  assert.deepEqual(JSON.parse(calls[0][1].body), { image_url: post.imageUrl, caption: post.text + '\n\nLink in bio.' });
   assert.deepEqual(JSON.parse(calls[1][1].body), { creation_id: 'container' });
+});
+
+test('link in bio is idempotent for new and legacy captions and omitted for unlinked text', () => {
+  const expected = 'Story\n\nLink in bio.';
+  assert.equal(instagram.buildCaption(expected, base.link_url), expected);
+  assert.equal(instagram.buildCaption('Story\n\nFull story at CreditOdds.com', base.link_url), expected);
+  assert.equal(instagram.buildCaption('Story. LINK IN BIO!', base.link_url), 'Story. LINK IN BIO!');
+  assert.equal(instagram.buildCaption('Story', null), 'Story');
 });
 
 test('lost publish response checks container state before retrying', async () => {

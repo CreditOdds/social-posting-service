@@ -19,15 +19,25 @@ async function graph(path, body, timeout = 12000) {
   return data;
 }
 
+// Generated variants already include the link in bio line. Cover manual posts and
+// variants queued before the switch without adding it twice.
+function buildCaption(text, linkUrl) {
+  const caption = text?.trim() || '';
+  if (!caption || !linkUrl || /\blink in bio\b/i.test(caption)) return caption;
+  const body = caption.replace(/\n+Full story at CreditOdds\.com\.?$/i, '').trimEnd();
+  return body + '\n\nLink in bio.';
+}
+
 async function post({ text, linkUrl, imageUrl }) {
   const accountId = process.env.INSTAGRAM_ACCOUNT_ID;
   if (!accountId || !process.env.FACEBOOK_PAGE_ACCESS_TOKEN) {
     throw new Error('INSTAGRAM_ACCOUNT_ID and FACEBOOK_PAGE_ACCESS_TOKEN are required');
   }
   if (!imageUrl) throw new Error('Instagram requires a public JPEG URL');
-  if (!text?.trim() || text.length > 2200) throw new Error('Instagram requires a caption of 1 to 2200 characters');
+  const caption = buildCaption(text, linkUrl);
+  if (!caption || caption.length > 2200) throw new Error('Instagram requires a caption of 1 to 2200 characters including the link in bio line');
 
-  const container = await graph(`${accountId}/media`, { image_url: imageUrl, caption: text });
+  const container = await graph(`${accountId}/media`, { image_url: imageUrl, caption });
   if (!container.id) throw new Error('Instagram did not return a container ID');
 
   // Single photos can publish immediately. If Meta accepted the publish but
@@ -40,21 +50,16 @@ async function post({ text, linkUrl, imageUrl }) {
   } catch (err) {
     const status = await graph(`${container.id}?fields=status_code`).catch(() => null);
     if (status?.status_code === 'PUBLISHED') {
-      console.warn('Instagram confirmed publication without a media ID. Skipping comment and permalink.');
+      console.warn('Instagram confirmed publication without a media ID. Skipping permalink lookup.');
       return { postId: null, postUrl: null };
     }
     throw err;
   }
 
-  // Never retry a successful publish because a comment or lookup failed.
-  // The numeric media ID is not the shortcode in /p/<shortcode>/.
-  if (linkUrl) {
-    await graph(`${postId}/comments`, { message: linkUrl }, 5000)
-      .catch(err => console.warn('Instagram link comment failed:', err.message));
-  }
+  // A failed permalink lookup must never retry a successful publish.
   const media = await graph(`${postId}?fields=permalink`, null, 5000)
     .catch(err => console.warn('Instagram permalink lookup failed:', err.message));
   return { postId, postUrl: media?.permalink || null };
 }
 
-module.exports = { post };
+module.exports = { post, buildCaption };
